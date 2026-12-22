@@ -245,6 +245,11 @@ final class ShortcutRecorderWindow: NSWindow {
 
   override var canBecomeKey: Bool { true }
 
+  override func cancelOperation(_ sender: Any?) {
+    onCapture?(nil)
+    close()
+  }
+
   override func keyDown(with event: NSEvent) {
     if event.keyCode == UInt16(kVK_Escape) {
       onCapture?(nil)
@@ -353,16 +358,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &reconnectHotKey)
   }
 
+  private func unregisterHotKeys() {
+    if let ref = disconnectHotKey { UnregisterEventHotKey(ref); disconnectHotKey = nil }
+    if let ref = reconnectHotKey { UnregisterEventHotKey(ref); reconnectHotKey = nil }
+  }
+
   private func recordShortcut(title: String, onSet: @escaping (Shortcut) -> Void) {
+    unregisterHotKeys()
     let win = ShortcutRecorderWindow(title: title)
     win.onCapture = { [weak self] shortcut in
       guard let self else { return }
       self.recorder = nil
       if let shortcut {
         onSet(shortcut)
-        self.registerHotKeys()
-        self.updateIcon()
       }
+      self.registerHotKeys()
+      self.updateIcon()
     }
     recorder = win
     NSApp.activate(ignoringOtherApps: true)
