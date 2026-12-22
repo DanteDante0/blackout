@@ -190,19 +190,30 @@ struct Shortcut: Codable, Equatable {
   var carbonModifiers: UInt32
   var display: String
 
-  static let defaultDisconnect = Shortcut(keyCode: UInt32(kVK_ANSI_B), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘B")
-  static let defaultReconnect = Shortcut(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘C")
+  static let defaultDisconnect = Shortcut(keyCode: UInt32(kVK_ANSI_B), carbonModifiers: UInt32(controlKey | optionKey | cmdKey), display: "⌃⌥⌘B")
+  static let defaultReconnect = Shortcut(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(controlKey | optionKey | cmdKey), display: "⌃⌥⌘C")
+
+  private static let specialKeyNames: [UInt16: String] = [
+    UInt16(kVK_F1): "F1", UInt16(kVK_F2): "F2", UInt16(kVK_F3): "F3", UInt16(kVK_F4): "F4",
+    UInt16(kVK_F5): "F5", UInt16(kVK_F6): "F6", UInt16(kVK_F7): "F7", UInt16(kVK_F8): "F8",
+    UInt16(kVK_F9): "F9", UInt16(kVK_F10): "F10", UInt16(kVK_F11): "F11", UInt16(kVK_F12): "F12",
+    UInt16(kVK_F13): "F13", UInt16(kVK_F14): "F14", UInt16(kVK_F15): "F15", UInt16(kVK_F16): "F16",
+    UInt16(kVK_F17): "F17", UInt16(kVK_F18): "F18", UInt16(kVK_F19): "F19", UInt16(kVK_F20): "F20",
+    UInt16(kVK_Space): "Space", UInt16(kVK_Return): "↩", UInt16(kVK_Tab): "⇥", UInt16(kVK_Delete): "⌫",
+    UInt16(kVK_ForwardDelete): "⌦", UInt16(kVK_Home): "Home", UInt16(kVK_End): "End",
+    UInt16(kVK_PageUp): "PgUp", UInt16(kVK_PageDown): "PgDn",
+    UInt16(kVK_LeftArrow): "←", UInt16(kVK_RightArrow): "→", UInt16(kVK_UpArrow): "↑", UInt16(kVK_DownArrow): "↓",
+  ]
 
   static func from(event: NSEvent) -> Shortcut? {
     let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
-    guard !flags.isEmpty else { return nil }
     var mods: UInt32 = 0
     var label = ""
     if flags.contains(.control) { mods |= UInt32(controlKey); label += "⌃" }
     if flags.contains(.option) { mods |= UInt32(optionKey); label += "⌥" }
     if flags.contains(.shift) { mods |= UInt32(shiftKey); label += "⇧" }
     if flags.contains(.command) { mods |= UInt32(cmdKey); label += "⌘" }
-    let key = (event.charactersIgnoringModifiers ?? "").uppercased()
+    let key = specialKeyNames[event.keyCode] ?? (event.charactersIgnoringModifiers ?? "").uppercased()
     guard !key.isEmpty else { return nil }
     return Shortcut(keyCode: UInt32(event.keyCode), carbonModifiers: mods, display: label + key)
   }
