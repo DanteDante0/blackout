@@ -222,58 +222,105 @@ struct Shortcut: Codable, Equatable {
   }
 }
 
-final class ShortcutRecorderWindow: NSWindow {
-  var onCapture: ((Shortcut?) -> Void)?
+final class ShortcutRecorderRowView: NSView {
+  private let titleLabel: NSTextField
+  private let badgeButton: NSButton
+  private var isRecording = false
+  private var localMonitor: Any?
 
-  init(title: String) {
-    super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 320, height: 110),
-      styleMask: [.titled, .closable],
-      backing: .buffered,
-      defer: false
-    )
-    self.title = title
-    self.level = .floating
-    self.isReleasedWhenClosed = false
-    self.center()
+  var onChange: ((Shortcut) -> Void)?
+  var onRecordingStart: (() -> Void)?
+  var onRecordingEnd: (() -> Void)?
 
-    let label = NSTextField(labelWithString: "Press your new shortcut\n(include ⌃, ⌥, ⇧, or ⌘ — Esc to cancel)")
-    label.alignment = .center
-    label.frame = NSRect(x: 20, y: 30, width: 280, height: 50)
-    contentView?.addSubview(label)
+  var shortcut: Shortcut {
+    didSet { if !isRecording { badgeButton.title = shortcut.display } }
   }
 
-  override var canBecomeKey: Bool { true }
+  init(title: String, shortcut: Shortcut) {
+    self.shortcut = shortcut
+    self.titleLabel = NSTextField(labelWithString: title)
+    self.badgeButton = NSButton(title: shortcut.display, target: nil, action: nil)
+    super.init(frame: NSRect(x: 0, y: 0, width: 250, height: 28))
 
-  override func cancelOperation(_ sender: Any?) {
-    onCapture?(nil)
-    close()
+    titleLabel.font = .menuFont(ofSize: 13)
+    titleLabel.frame = NSRect(x: 18, y: 5, width: 130, height: 18)
+    addSubview(titleLabel)
+
+    badgeButton.bezelStyle = .rounded
+    badgeButton.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+    badgeButton.frame = NSRect(x: 150, y: 3, width: 88, height: 22)
+    badgeButton.target = self
+    badgeButton.action = #selector(toggleRecording)
+    addSubview(badgeButton)
   }
 
-  override func keyDown(with event: NSEvent) {
-    if event.keyCode == UInt16(kVK_Escape) {
-      onCapture?(nil)
-      close()
-      return
+  required init?(coder: NSCoder) { fatalError() }
+
+  @objc private func toggleRecording() {
+    if isRecording {
+      stopRecording()
+    } else {
+      startRecording()
     }
-    if let shortcut = Shortcut.from(event: event) {
-      onCapture?(shortcut)
-      close()
+  }
+
+  private func modifierPreview(_ flags: NSEvent.ModifierFlags) -> String {
+    var s = ""
+    if flags.contains(.control) { s += "⌃" }
+    if flags.contains(.option) { s += "⌥" }
+    if flags.contains(.shift) { s += "⇧" }
+    if flags.contains(.command) { s += "⌘" }
+    return s.isEmpty ? "Press keys…" : s + "…"
+  }
+
+  private func startRecording() {
+    isRecording = true
+    onRecordingStart?()
+    badgeButton.title = "Press keys…"
+    localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+      guard let self, self.isRecording else { return event }
+      if event.type == .flagsChanged {
+        self.badgeButton.title = self.modifierPreview(event.modifierFlags)
+        return nil
+      }
+      if event.keyCode == UInt16(kVK_Escape) {
+        self.stopRecording()
+        return nil
+      }
+      if let next = Shortcut.from(event: event) {
+        self.shortcut = next
+        self.onChange?(next)
+        self.stopRecording()
+        return nil
+      }
+      return nil
     }
+  }
+
+  func stopRecording() {
+    guard isRecording else { return }
+    isRecording = false
+    if let monitor = localMonitor {
+      NSEvent.removeMonitor(monitor)
+      localMonitor = nil
+    }
+    badgeButton.title = shortcut.display
+    onRecordingEnd?()
   }
 }
 
-// MARK: - AppDelegate (menu bar + remappable hotkeys)
+// MARK: - AppDelegate (menu bar + inline remappable hotkeys)
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var statusItem: NSStatusItem!
   private var statusMenuItem: NSMenuItem!
   private var disconnectItem: NSMenuItem!
   private var reconnectItem: NSMenuItem!
+  private var disconnectRow: ShortcutRecorderRowView!
+  private var reconnectRow: ShortcutRecorderRowView!
   private var disconnectHotKey: EventHotKeyRef?
   private var reconnectHotKey: EventHotKeyRef?
   private var handlerInstalled = false
-  private var recorder: ShortcutRecorderWindow?
 
   private var disconnectShortcut = Shortcut.load(key: "disconnectShortcut", fallback: .defaultDisconnect)
   private var reconnectShortcut = Shortcut.load(key: "reconnectShortcut", fallback: .defaultReconnect)
@@ -282,6 +329,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
     let menu = NSMenu()
+    menu.delegate = self
+
     statusMenuItem = NSMenuItem(title: "Monitors: On", action: nil, keyEquivalent: "")
     statusMenuItem.isEnabled = false
     menu.addItem(statusMenuItem)
@@ -297,13 +346,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     menu.addItem(.separator())
 
-    let setDisconnectItem = NSMenuItem(title: "Change Disconnect Shortcut…", action: #selector(changeDisconnectShortcut), keyEquivalent: "")
-    setDisconnectItem.target = self
-    menu.addItem(setDisconnectItem)
+    disconnectRow = ShortcutRecorderRowView(title: "Disconnect key", shortcut: disconnectShortcut)
+    disconnectRow.onRecordingStart = { [weak self] in
+      self?.reconnectRow.stopRecording()
+      self?.unregisterHotKeys()
+    }
+    disconnectRow.onRecordingEnd = { [weak self] in self?.registerHotKeys() }
+    disconnectRow.onChange = { [weak self] shortcut in
+      guard let self else { return }
+      self.disconnectShortcut = shortcut
+      shortcut.save(key: "disconnectShortcut")
+      self.updateIcon()
+    }
+    let disconnectRowItem = NSMenuItem()
+    disconnectRowItem.view = disconnectRow
+    menu.addItem(disconnectRowItem)
 
-    let setReconnectItem = NSMenuItem(title: "Change Reconnect Shortcut…", action: #selector(changeReconnectShortcut), keyEquivalent: "")
-    setReconnectItem.target = self
-    menu.addItem(setReconnectItem)
+    reconnectRow = ShortcutRecorderRowView(title: "Reconnect key", shortcut: reconnectShortcut)
+    reconnectRow.onRecordingStart = { [weak self] in
+      self?.disconnectRow.stopRecording()
+      self?.unregisterHotKeys()
+    }
+    reconnectRow.onRecordingEnd = { [weak self] in self?.registerHotKeys() }
+    reconnectRow.onChange = { [weak self] shortcut in
+      guard let self else { return }
+      self.reconnectShortcut = shortcut
+      shortcut.save(key: "reconnectShortcut")
+      self.updateIcon()
+    }
+    let reconnectRowItem = NSMenuItem()
+    reconnectRowItem.view = reconnectRow
+    menu.addItem(reconnectRowItem)
 
     menu.addItem(.separator())
     let quitItem = NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q")
@@ -314,6 +387,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     DisplayManager.shared.onStateChange = { [weak self] in self?.updateIcon() }
     updateIcon()
     registerHotKeys()
+  }
+
+  func menuDidClose(_ menu: NSMenu) {
+    disconnectRow?.stopRecording()
+    reconnectRow?.stopRecording()
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -348,8 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       handlerInstalled = true
     }
 
-    if let ref = disconnectHotKey { UnregisterEventHotKey(ref); disconnectHotKey = nil }
-    if let ref = reconnectHotKey { UnregisterEventHotKey(ref); reconnectHotKey = nil }
+    unregisterHotKeys()
 
     let sig = OSType(0x4453_5754) // "DSWT"
     RegisterEventHotKey(disconnectShortcut.keyCode, disconnectShortcut.carbonModifiers,
@@ -361,37 +438,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private func unregisterHotKeys() {
     if let ref = disconnectHotKey { UnregisterEventHotKey(ref); disconnectHotKey = nil }
     if let ref = reconnectHotKey { UnregisterEventHotKey(ref); reconnectHotKey = nil }
-  }
-
-  private func recordShortcut(title: String, onSet: @escaping (Shortcut) -> Void) {
-    unregisterHotKeys()
-    let win = ShortcutRecorderWindow(title: title)
-    win.onCapture = { [weak self] shortcut in
-      guard let self else { return }
-      self.recorder = nil
-      if let shortcut {
-        onSet(shortcut)
-      }
-      self.registerHotKeys()
-      self.updateIcon()
-    }
-    recorder = win
-    NSApp.activate(ignoringOtherApps: true)
-    win.makeKeyAndOrderFront(nil)
-  }
-
-  @objc private func changeDisconnectShortcut() {
-    recordShortcut(title: "Disconnect Shortcut") { [weak self] shortcut in
-      self?.disconnectShortcut = shortcut
-      shortcut.save(key: "disconnectShortcut")
-    }
-  }
-
-  @objc private func changeReconnectShortcut() {
-    recordShortcut(title: "Reconnect Shortcut") { [weak self] shortcut in
-      self?.reconnectShortcut = shortcut
-      shortcut.save(key: "reconnectShortcut")
-    }
   }
 
   @objc private func disconnect() { DisplayManager.shared.disconnectAll() }
