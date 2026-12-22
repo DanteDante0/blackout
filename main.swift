@@ -309,13 +309,14 @@ final class ShortcutRecorderRowView: NSView {
   }
 }
 
-// MARK: - AppDelegate (menu bar + inline remappable hotkeys)
+// MARK: - AppDelegate (menu bar popover + inline remappable hotkeys)
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   private var statusItem: NSStatusItem!
-  private var statusMenuItem: NSMenuItem!
-  private var disconnectItem: NSMenuItem!
-  private var reconnectItem: NSMenuItem!
+  private var popover = NSPopover()
+  private var statusLabel: NSTextField!
+  private var disconnectButton: NSButton!
+  private var reconnectButton: NSButton!
   private var disconnectRow: ShortcutRecorderRowView!
   private var reconnectRow: ShortcutRecorderRowView!
   private var disconnectHotKey: EventHotKeyRef?
@@ -327,26 +328,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    statusItem.button?.target = self
+    statusItem.button?.action = #selector(togglePopover)
 
-    let menu = NSMenu()
-    menu.delegate = self
+    let vc = NSViewController()
+    let root = NSView(frame: NSRect(x: 0, y: 0, width: 256, height: 196))
 
-    statusMenuItem = NSMenuItem(title: "Monitors: On", action: nil, keyEquivalent: "")
-    statusMenuItem.isEnabled = false
-    menu.addItem(statusMenuItem)
-    menu.addItem(.separator())
+    statusLabel = NSTextField(labelWithString: "Monitors: On")
+    statusLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+    statusLabel.textColor = .secondaryLabelColor
+    statusLabel.frame = NSRect(x: 16, y: 168, width: 224, height: 18)
+    root.addSubview(statusLabel)
 
-    disconnectItem = NSMenuItem(title: "", action: #selector(disconnect), keyEquivalent: "")
-    disconnectItem.target = self
-    menu.addItem(disconnectItem)
+    disconnectButton = NSButton(title: "", target: self, action: #selector(disconnect))
+    disconnectButton.bezelStyle = .rounded
+    disconnectButton.frame = NSRect(x: 14, y: 134, width: 228, height: 26)
+    root.addSubview(disconnectButton)
 
-    reconnectItem = NSMenuItem(title: "", action: #selector(reconnect), keyEquivalent: "")
-    reconnectItem.target = self
-    menu.addItem(reconnectItem)
+    reconnectButton = NSButton(title: "", target: self, action: #selector(reconnect))
+    reconnectButton.bezelStyle = .rounded
+    reconnectButton.frame = NSRect(x: 14, y: 104, width: 228, height: 26)
+    root.addSubview(reconnectButton)
 
-    menu.addItem(.separator())
+    let sep1 = NSBox(frame: NSRect(x: 14, y: 94, width: 228, height: 1))
+    sep1.boxType = .separator
+    root.addSubview(sep1)
 
     disconnectRow = ShortcutRecorderRowView(title: "Disconnect key", shortcut: disconnectShortcut)
+    disconnectRow.frame = NSRect(x: 0, y: 62, width: 256, height: 28)
     disconnectRow.onRecordingStart = { [weak self] in
       self?.reconnectRow.stopRecording()
       self?.unregisterHotKeys()
@@ -358,11 +367,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       shortcut.save(key: "disconnectShortcut")
       self.updateIcon()
     }
-    let disconnectRowItem = NSMenuItem()
-    disconnectRowItem.view = disconnectRow
-    menu.addItem(disconnectRowItem)
+    root.addSubview(disconnectRow)
 
     reconnectRow = ShortcutRecorderRowView(title: "Reconnect key", shortcut: reconnectShortcut)
+    reconnectRow.frame = NSRect(x: 0, y: 34, width: 256, height: 28)
     reconnectRow.onRecordingStart = { [weak self] in
       self?.disconnectRow.stopRecording()
       self?.unregisterHotKeys()
@@ -374,22 +382,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       shortcut.save(key: "reconnectShortcut")
       self.updateIcon()
     }
-    let reconnectRowItem = NSMenuItem()
-    reconnectRowItem.view = reconnectRow
-    menu.addItem(reconnectRowItem)
+    root.addSubview(reconnectRow)
 
-    menu.addItem(.separator())
-    let quitItem = NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q")
-    quitItem.target = self
-    menu.addItem(quitItem)
+    let quitButton = NSButton(title: "Quit Blackout", target: self, action: #selector(quit))
+    quitButton.bezelStyle = .inline
+    quitButton.font = .systemFont(ofSize: 12)
+    quitButton.frame = NSRect(x: 14, y: 8, width: 228, height: 20)
+    root.addSubview(quitButton)
 
-    statusItem.menu = menu
+    vc.view = root
+    popover.contentViewController = vc
+    popover.contentSize = root.frame.size
+    popover.behavior = .transient
+    popover.delegate = self
+
     DisplayManager.shared.onStateChange = { [weak self] in self?.updateIcon() }
     updateIcon()
     registerHotKeys()
   }
 
-  func menuDidClose(_ menu: NSMenu) {
+  @objc private func togglePopover() {
+    guard let button = statusItem.button else { return }
+    if popover.isShown {
+      popover.performClose(nil)
+    } else {
+      NSApp.activate(ignoringOtherApps: true)
+      popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+      popover.contentViewController?.view.window?.makeKey()
+    }
+  }
+
+  func popoverWillClose(_ notification: Notification) {
     disconnectRow?.stopRecording()
     reconnectRow?.stopRecording()
   }
@@ -402,9 +425,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let off = DisplayManager.shared.isDisconnected
     let symbol = off ? "display.trianglebadge.exclamationmark" : "display.2"
     statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Blackout")
-    statusMenuItem?.title = off ? "Monitors: Disconnected (Virtual Active)" : "Monitors: On"
-    disconnectItem?.title = "Disconnect Monitors (\(disconnectShortcut.display))"
-    reconnectItem?.title = "Reconnect Monitors (\(reconnectShortcut.display))"
+    statusLabel?.stringValue = off ? "Monitors: Disconnected (Virtual Active)" : "Monitors: On"
+    disconnectButton?.title = "Disconnect Monitors (\(disconnectShortcut.display))"
+    reconnectButton?.title = "Reconnect Monitors (\(reconnectShortcut.display))"
   }
 
   private func registerHotKeys() {
