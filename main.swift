@@ -190,7 +190,7 @@ struct Shortcut: Codable, Equatable {
   var carbonModifiers: UInt32
   var display: String
 
-  static let defaultDisconnect = Shortcut(keyCode: UInt32(kVK_ANSI_D), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘D")
+  static let defaultDisconnect = Shortcut(keyCode: UInt32(kVK_ANSI_B), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘B")
   static let defaultReconnect = Shortcut(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘C")
 
   static func from(event: NSEvent) -> Shortcut? {
