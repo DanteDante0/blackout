@@ -183,17 +183,98 @@ final class DisplayManager {
   }
 }
 
-// MARK: - AppDelegate (menu bar + ⌃⌘D / ⌃⌘C)
+// MARK: - Shortcut model & persistence
+
+struct Shortcut: Codable, Equatable {
+  var keyCode: UInt32
+  var carbonModifiers: UInt32
+  var display: String
+
+  static let defaultDisconnect = Shortcut(keyCode: UInt32(kVK_ANSI_D), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘D")
+  static let defaultReconnect = Shortcut(keyCode: UInt32(kVK_ANSI_C), carbonModifiers: UInt32(controlKey | cmdKey), display: "⌃⌘C")
+
+  static func from(event: NSEvent) -> Shortcut? {
+    let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
+    guard !flags.isEmpty else { return nil }
+    var mods: UInt32 = 0
+    var label = ""
+    if flags.contains(.control) { mods |= UInt32(controlKey); label += "⌃" }
+    if flags.contains(.option) { mods |= UInt32(optionKey); label += "⌥" }
+    if flags.contains(.shift) { mods |= UInt32(shiftKey); label += "⇧" }
+    if flags.contains(.command) { mods |= UInt32(cmdKey); label += "⌘" }
+    let key = (event.charactersIgnoringModifiers ?? "").uppercased()
+    guard !key.isEmpty else { return nil }
+    return Shortcut(keyCode: UInt32(event.keyCode), carbonModifiers: mods, display: label + key)
+  }
+
+  static func load(key: String, fallback: Shortcut) -> Shortcut {
+    guard let data = UserDefaults.standard.data(forKey: key),
+          let decoded = try? JSONDecoder().decode(Shortcut.self, from: data) else {
+      return fallback
+    }
+    return decoded
+  }
+
+  func save(key: String) {
+    if let data = try? JSONEncoder().encode(self) {
+      UserDefaults.standard.set(data, forKey: key)
+    }
+  }
+}
+
+final class ShortcutRecorderWindow: NSWindow {
+  var onCapture: ((Shortcut?) -> Void)?
+
+  init(title: String) {
+    super.init(
+      contentRect: NSRect(x: 0, y: 0, width: 320, height: 110),
+      styleMask: [.titled, .closable],
+      backing: .buffered,
+      defer: false
+    )
+    self.title = title
+    self.level = .floating
+    self.isReleasedWhenClosed = false
+    self.center()
+
+    let label = NSTextField(labelWithString: "Press your new shortcut\n(include ⌃, ⌥, ⇧, or ⌘ — Esc to cancel)")
+    label.alignment = .center
+    label.frame = NSRect(x: 20, y: 30, width: 280, height: 50)
+    contentView?.addSubview(label)
+  }
+
+  override var canBecomeKey: Bool { true }
+
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == UInt16(kVK_Escape) {
+      onCapture?(nil)
+      close()
+      return
+    }
+    if let shortcut = Shortcut.from(event: event) {
+      onCapture?(shortcut)
+      close()
+    }
+  }
+}
+
+// MARK: - AppDelegate (menu bar + remappable hotkeys)
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
   private var statusItem: NSStatusItem!
   private var statusMenuItem: NSMenuItem!
+  private var disconnectItem: NSMenuItem!
+  private var reconnectItem: NSMenuItem!
   private var disconnectHotKey: EventHotKeyRef?
   private var reconnectHotKey: EventHotKeyRef?
+  private var handlerInstalled = false
+  private var recorder: ShortcutRecorderWindow?
+
+  private var disconnectShortcut = Shortcut.load(key: "disconnectShortcut", fallback: .defaultDisconnect)
+  private var reconnectShortcut = Shortcut.load(key: "reconnectShortcut", fallback: .defaultReconnect)
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    updateIcon()
 
     let menu = NSMenu()
     statusMenuItem = NSMenuItem(title: "Monitors: On", action: nil, keyEquivalent: "")
@@ -201,13 +282,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     menu.addItem(statusMenuItem)
     menu.addItem(.separator())
 
-    let disconnectItem = NSMenuItem(title: "Disconnect Monitors (⌃⌘D)", action: #selector(disconnect), keyEquivalent: "")
+    disconnectItem = NSMenuItem(title: "", action: #selector(disconnect), keyEquivalent: "")
     disconnectItem.target = self
     menu.addItem(disconnectItem)
 
-    let reconnectItem = NSMenuItem(title: "Reconnect Monitors (⌃⌘C)", action: #selector(reconnect), keyEquivalent: "")
+    reconnectItem = NSMenuItem(title: "", action: #selector(reconnect), keyEquivalent: "")
     reconnectItem.target = self
     menu.addItem(reconnectItem)
+
+    menu.addItem(.separator())
+
+    let setDisconnectItem = NSMenuItem(title: "Change Disconnect Shortcut…", action: #selector(changeDisconnectShortcut), keyEquivalent: "")
+    setDisconnectItem.target = self
+    menu.addItem(setDisconnectItem)
+
+    let setReconnectItem = NSMenuItem(title: "Change Reconnect Shortcut…", action: #selector(changeReconnectShortcut), keyEquivalent: "")
+    setReconnectItem.target = self
+    menu.addItem(setReconnectItem)
 
     menu.addItem(.separator())
     let quitItem = NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q")
@@ -216,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     statusItem.menu = menu
     DisplayManager.shared.onStateChange = { [weak self] in self?.updateIcon() }
+    updateIcon()
     registerHotKeys()
   }
 
@@ -228,29 +320,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let symbol = off ? "display.trianglebadge.exclamationmark" : "display.2"
     statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Blackout")
     statusMenuItem?.title = off ? "Monitors: Disconnected (Virtual Active)" : "Monitors: On"
+    disconnectItem?.title = "Disconnect Monitors (\(disconnectShortcut.display))"
+    reconnectItem?.title = "Reconnect Monitors (\(reconnectShortcut.display))"
   }
 
   private func registerHotKeys() {
-    var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-    InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
-      var hotKeyID = EventHotKeyID()
-      GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
-                        nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
-      DispatchQueue.main.async {
-        if hotKeyID.id == 1 {
-          DisplayManager.shared.disconnectAll()
-        } else if hotKeyID.id == 2 {
-          DisplayManager.shared.reconnectAll()
+    if !handlerInstalled {
+      var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+      InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+        var hotKeyID = EventHotKeyID()
+        GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                          nil, MemoryLayout<EventHotKeyID>.size, nil, &hotKeyID)
+        DispatchQueue.main.async {
+          if hotKeyID.id == 1 {
+            DisplayManager.shared.disconnectAll()
+          } else if hotKeyID.id == 2 {
+            DisplayManager.shared.reconnectAll()
+          }
         }
-      }
-      return noErr
-    }, 1, &spec, nil, nil)
+        return noErr
+      }, 1, &spec, nil, nil)
+      handlerInstalled = true
+    }
+
+    if let ref = disconnectHotKey { UnregisterEventHotKey(ref); disconnectHotKey = nil }
+    if let ref = reconnectHotKey { UnregisterEventHotKey(ref); reconnectHotKey = nil }
 
     let sig = OSType(0x4453_5754) // "DSWT"
-    RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(controlKey | cmdKey), EventHotKeyID(signature: sig, id: 1),
-                        GetApplicationEventTarget(), 0, &disconnectHotKey)
-    RegisterEventHotKey(UInt32(kVK_ANSI_C), UInt32(controlKey | cmdKey), EventHotKeyID(signature: sig, id: 2),
-                        GetApplicationEventTarget(), 0, &reconnectHotKey)
+    RegisterEventHotKey(disconnectShortcut.keyCode, disconnectShortcut.carbonModifiers,
+                        EventHotKeyID(signature: sig, id: 1), GetApplicationEventTarget(), 0, &disconnectHotKey)
+    RegisterEventHotKey(reconnectShortcut.keyCode, reconnectShortcut.carbonModifiers,
+                        EventHotKeyID(signature: sig, id: 2), GetApplicationEventTarget(), 0, &reconnectHotKey)
+  }
+
+  private func recordShortcut(title: String, onSet: @escaping (Shortcut) -> Void) {
+    let win = ShortcutRecorderWindow(title: title)
+    win.onCapture = { [weak self] shortcut in
+      guard let self else { return }
+      self.recorder = nil
+      if let shortcut {
+        onSet(shortcut)
+        self.registerHotKeys()
+        self.updateIcon()
+      }
+    }
+    recorder = win
+    NSApp.activate(ignoringOtherApps: true)
+    win.makeKeyAndOrderFront(nil)
+  }
+
+  @objc private func changeDisconnectShortcut() {
+    recordShortcut(title: "Disconnect Shortcut") { [weak self] shortcut in
+      self?.disconnectShortcut = shortcut
+      shortcut.save(key: "disconnectShortcut")
+    }
+  }
+
+  @objc private func changeReconnectShortcut() {
+    recordShortcut(title: "Reconnect Shortcut") { [weak self] shortcut in
+      self?.reconnectShortcut = shortcut
+      shortcut.save(key: "reconnectShortcut")
+    }
   }
 
   @objc private func disconnect() { DisplayManager.shared.disconnectAll() }
