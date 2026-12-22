@@ -4,8 +4,10 @@ Tiny macOS menu bar utility that disconnects all physical monitors (real standby
 
 ## Shortcuts
 
-- **`⌃⌥⌘B`** — Create virtual main display at `(0, 0)` and disconnect all physical monitors.
-- **`⌃⌥⌘C`** — Reconnect all physical monitors individually and remove the virtual display.
+- **`⌃⌥⌘B` (Ctrl + Option + Cmd + B)** — Create virtual main display at `(0, 0)` and disconnect all physical monitors.
+- **`⌃⌥⌘C` (Ctrl + Option + Cmd + C)** — Reconnect all physical monitors individually and remove the virtual display.
+
+> **Mac modifier symbols:** `⌃` = Control (Ctrl), `⌥` = Option (Alt), `⌘` = Command (Cmd), `⇧` = Shift.
 
 Both shortcuts can be remapped inline from the menu bar popover (including single keys and F-keys). Quitting Blackout automatically restores all physical monitors.
 
